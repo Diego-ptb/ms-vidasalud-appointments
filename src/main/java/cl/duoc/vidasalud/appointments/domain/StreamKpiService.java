@@ -74,7 +74,8 @@ public class StreamKpiService {
                 .forEach(e -> prestaciones.put(String.valueOf(e.getKey()), e.getValue().get()));
 
         Map<String, Object> resultado = new LinkedHashMap<>();
-        resultado.put("fuente", "appointments.events");
+        // Etiqueta generica: este servicio no conoce el nombre del topico.
+        resultado.put("fuente", "stream de eventos");
         resultado.put("eventosProcesados", totalEventos.get());
         resultado.put("transicionesPorEstado", transiciones);
         resultado.put("topPrestaciones", prestaciones);

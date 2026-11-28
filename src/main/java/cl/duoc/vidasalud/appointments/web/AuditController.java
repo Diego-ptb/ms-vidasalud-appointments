@@ -97,7 +97,7 @@ public class AuditController {
                             "actor", e.getActor(),
                             "detalle", e.getDetalle() == null ? "" : e.getDetalle(),
                             "occurredAt", e.getOccurredAt(),
-                            "fuente", "audit.timeline"))
+                            "fuente", "stream de eventos"))
                     .toList();
         }
 
