@@ -21,6 +21,11 @@ vidasalud:
   # hechos por HTTP y es alla donde se convierten en mensajes de RabbitMQ.
   mensajeria-url: ${MS_MQ_URL:http://localhost:8090}
 
+  # Microservicio de streaming. Este servicio tampoco habla Kafka: le anuncia
+  # los hechos por HTTP y es alla donde se convierten en eventos de los
+  # topicos appointments.events y audit.timeline.
+  streaming-url: ${MS_KAFKA_URL:http://localhost:8092}
+
   internal-key: ${INTERNAL_KEY:vidasalud-internal}
   internal-key-enabled: ${INTERNAL_KEY_ENABLED:true}
 

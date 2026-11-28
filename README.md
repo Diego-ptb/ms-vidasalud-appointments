@@ -46,48 +46,73 @@ del token ya validado; nunca de un parámetro del cliente.
 > `ms-vidasalud-report` y `ms-vidasalud-audit`, consumiendo el tópico Kafka
 > `appointments.events`.
 
-## Mensajería
+## Mensajería y streaming
 
-Este servicio **no habla AMQP**. Su `pom.xml` no incluye el starter de RabbitMQ y no
-contiene ninguna clase de mensajería: toda la mensajería vive en
-`ms-vidasalud-rabbit-admin`.
+Este servicio **no habla AMQP ni Kafka**. Su `pom.xml` no incluye ninguno de los dos
+clientes y no contiene una sola clase de mensajería.
 
-Al confirmar o cancelar una atención, anuncia el hecho por HTTP:
+Al confirmar o cancelar una atención anuncia el hecho por HTTP a los dos servicios que
+sí los hablan:
 
 ```
-POST {mensajeria}/api/mq/events/atencion-confirmada
+AnuncioDeAtenciones
+   ├─ MensajeriaClient → ms-vidasalud-rabbit-admin  → RabbitMQ
+   └─ StreamingClient  → ms-vidasalud-kafka         → appointments.events, audit.timeline
 ```
 
-y es ese servicio quien lo convierte en mensajes de RabbitMQ. Aquí solo existe la
-interfaz `AtencionEventos`, que el dominio usa sin saber qué hay detrás, y su
-implementación `MensajeriaClient`.
+Que sean dos destinos no es duplicación: transportan cosas distintas.
 
-Dos decisiones que conviene conocer:
-
-**El aviso se manda después del commit, no dentro de la transacción.** Si se mandara
-dentro, un consumidor rápido podría leer la base antes de que el cambio sea visible y
-procesar el estado viejo. Es el problema de la escritura dual, y falla de forma
-intermitente según quién gane la carrera. Si la transacción termina en rollback, el
-aviso no se manda: no se anuncia un hecho que no ocurrió.
-
-**Un fallo al avisar no voltea la operación.** Si el servicio de mensajería está caído,
-la atención ya quedó confirmada en la base y eso vale; se registra el error y se sigue.
-
-### Endpoint interno de ticket
-
-| Método | Ruta | Quién llama |
+| | Va por RabbitMQ | Va por Kafka |
 |---|---|---|
-| `PUT` | `/api/appointments/{id}/ticket` | ms-vidasalud-rabbit-admin |
+| Qué | **Trabajo**: emitir el ticket, avisar al paciente, descontar el cupo | **Hechos**: "la atención 7 pasó a CONFIRMADA" |
+| Quién lo usa | Un responsable por tarea | La reportería y la auditoría, cada una a su ritmo |
 
-Lo invoca el consumidor de `q.admision.ticket`. Emite el ticket y lo guarda en la columna
-`TICKET_CODE` — la prueba visible de que el mensaje se procesó, porque no la escribe
-ninguna petición de usuario.
+El dominio solo ve la interfaz `AtencionEventos`; no sabe que hay dos tecnologías
+detrás.
 
-La emisión es **idempotente**: si la atención ya tiene ticket, no se genera otro. Hace
-falta porque RabbitMQ garantiza "al menos una entrega", no "exactamente una".
+### El anuncio ocurre después del commit
 
-Responde `409` si la atención no admite ticket y `404` si no existe. El consumidor
-interpreta cualquier 4xx como error definitivo y manda el mensaje a la DLQ.
+`AnuncioDeAtenciones` registra el envío como una sincronización `afterCommit`. Dentro de
+la transacción el cambio todavía no es visible para nadie más, así que un consumidor
+rápido podría leer el estado anterior. Es el problema de la escritura dual, y falla de
+forma intermitente según quién gane la carrera: ya nos pasó con una atención que acabó
+en la DLQ por eso.
+
+Si la transacción termina en rollback no se anuncia nada, que es lo correcto.
+
+Un fallo al anunciar **no** voltea la operación: la atención ya quedó guardada.
+
+### Endpoints internos
+
+Los llaman los consumidores, no los usuarios:
+
+| Método | Ruta | Lo dispara |
+|---|---|---|
+| `PUT` | `/api/appointments/{id}/ticket` | Cola `q.admision.ticket` |
+| `POST` | `/api/report/events` | Tópico `appointments.events` |
+| `POST` | `/api/audit/events` | Tópico `audit.timeline` |
+
+Los tres responden **4xx** ante un mensaje inválido y **5xx** ante un fallo transitorio.
+Esa distinción es lo que permite al consumidor decidir entre mandar el mensaje a la DLQ
+o reintentarlo.
+
+La ingesta de auditoría es **idempotente** por `eventId`: Kafka garantiza "al menos una
+entrega", y el timeline no puede mostrar la misma acción duplicada.
+
+### Dos formas de calcular los KPIs
+
+| Ruta | Fuente | Qué sabe |
+|---|---|---|
+| `/api/report/kpis` | La tabla | El estado final de cada atención |
+| `/api/report/stream` | El tópico `appointments.events` | Cada transición que ocurrió |
+
+La segunda responde cosas que la primera ya no puede: cuántas atenciones se confirmaron
+hoy, aunque después se hayan cerrado. Es la diferencia entre consultar el estado y
+observar el flujo.
+
+Los contadores viven en memoria a propósito. La fuente de verdad es el tópico, con 7
+días de retención: si el servicio se reinicia, un consumidor nuevo puede releerlo desde
+el principio y reconstruirlos.
 
 ## Persistencia
 
